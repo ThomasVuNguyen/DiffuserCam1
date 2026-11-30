@@ -6,6 +6,8 @@ Written 2026-11-30 for a coding agent picking this project up cold. Read this fi
 
 **Status in one line.** Hardware assembled 2026-11-30. No picture has been taken with it yet. Nothing in the software path has been run on the real unit.
 
+**Build versions.** The current build is **v1.1, with the double-sided tape diffuser (Diffuser B)**. **v1.2**, next, switches to the glue-drop diffuser (Diffuser A). Calibrate again when switching.
+
 ---
 
 ## 1. Goal and owner
@@ -69,8 +71,8 @@ Reconstruction minimises the mismatch between `b` and the model, with a non-nega
 | Computer | Raspberry Pi Zero 2 W, 40-pin header soldered on. 512 MB RAM: capture only, reconstruct elsewhere. |
 | Camera | Arducam 5MP OV5647 board (standard 25 x 24 mm Pi camera v1 layout), lens removed. Board measured 1.7 mm thick. Owner has ordered 2 more of the same. |
 | Sensor | OV5647: 2592 x 1944 pixels, 1.4 um pixel, image area 3.6736 x 2.7384 mm, 10-bit raw Bayer, rolling shutter. |
-| Diffuser A | Drops of super glue (Loctite gel) on a 22 x 22 mm microscope cover glass, 0.13-0.17 mm thick. Built 2026-11-30. Which face of the glass carries the drops is not recorded. |
-| Diffuser B | Scotch double-sided tape, 12.7 mm wide, over a 10 mm window in a dedicated spacer (`tape-spacer-2mm`). Swappable with A. Not yet built as far as is known. |
+| Diffuser A (v1.2, next) | Drops of super glue (Loctite gel) on a 22 x 22 mm microscope cover glass, 0.13-0.17 mm thick. Built 2026-11-30. Which face of the glass carries the drops is not recorded. |
+| Diffuser B (v1.1, current) | Scotch double-sided tape, 12.7 mm wide, over a 10 mm window in a dedicated spacer (`tape-spacer-2mm`). Swappable with A. This is the diffuser in use. |
 | Light | One red 5 mm LED + 100 ohm resistor. Red because green/blue are too dim from a 3.3 V pin. |
 | Point source | 0.25 mm PMMA end-glow fiber, fed by the same LED through the fiber cap. |
 | Sample carrier | Standard 1 x 3 in microscope slide (25.4 x 76.2 mm, 1-1.2 mm thick), cover glass on top of the sample. |
@@ -131,6 +133,8 @@ The tower has four slide slots. The **sample plane is the top face of the slide*
 Why 9.3 and not 10: the camera board turned out to be 1.7 mm thick, not the 1.0 mm in the vendor CAD model, so the diffuser holder was reprinted 0.7 mm taller. The tower and rod were not changed, so every level is 0.7 mm closer to the diffuser than its label. The rod and the slots still agree with each other, which is what calibration needs.
 
 - These distances assume the 2 mm spacer. A different spacer stack shifts all of them by the difference.
+- **v1.1 (tape), measured in the `diffusercam-v1-tape` assembly:** the tape sits 4.2-4.3 mm above the camera PCB's top face, and the lid aperture is 0.7 mm above the tape. The sample plane is the marked level minus 0.6 mm above the tape: about 9.4, 19.4, 29.4 and 39.4 mm.
+- **Calibration depth offset (from the CAD, not yet checked on the real rod):** the CAD puts the centre of each rod pin hole level with the roof. A real M3 pin rests *on* the roof, which lifts the rod by about one pin radius, so the fiber tip is probably about 1.35 mm above the sample plane. Check it with calipers.
 - The rod puts the fiber tip on the tower's centre line only. There is no off-axis calibration.
 - The slide slots are 26.2 mm wide and 5.0 mm tall, so the slide can sit loosely in height. Expect up to a few millimetres of depth error unless the slide is pressed to the bottom of the slot.
 - The LED port axis is 3.0 mm above the sample plane at each level.
