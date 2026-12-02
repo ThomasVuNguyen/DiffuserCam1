@@ -2,19 +2,22 @@
 
   python3 cam.py calibrate            guided: pin to 10, 20, 30, 40; saves psf_10 ... psf_40
   python3 cam.py shoot NAME LEVEL     one sample, saves NAME_LEVEL (for example shrimp_20)
-  python3 cam.py snap NAME [SHUTTER]  one picture, no prompts, SHUTTER in microseconds
+  python3 cam.py snap NAME [SHUTTER [GAIN]]   one picture, no prompts, SHUTTER in microseconds
 """
-# Every picture sets its own exposure (brightest red pixel about 70 % of full), then takes
-# a dark frame with the LED off at the same exposure. Both go into NAME.npz with the
-# settings, plus NAME.png for a quick look.
-# Status: capture chain tested on the real Pi (2zero, OV5647, Debian 13) on 2026-12-01; calibration not yet done.
+# Every picture sets its own exposure from the typical level of the lit area (median of the
+# lit pixels of the strongest colour at about 25 % of full scale; a few bright spots may
+# clip), then takes a dark frame with the LED off at the same exposure. Both go into
+# NAME.npz with the settings, plus NAME.png for a quick look. When even the longest
+# exposure at the highest gain is too dark, 16 frames are averaged instead of 4.
+# Status: tested on the real Pi (2zero, OV5647, Debian 13), 2026-12-01.
 import json, sys, time
 import numpy as np
 from gpiozero import LED
 from picamera2 import Picamera2
 
 FRAMES = 4            # frames averaged per picture (less noise)
-TARGET = 0.70         # brightest red pixel as a fraction of full scale
+DIM_FRAMES = 16       # used when the light is too dim even at the longest exposure and highest gain
+TARGET = 0.25         # median of the lit area, as a fraction of full scale
 START_US = 20000      # first exposure guess, microseconds
 MAX_GAIN = 8.0        # gain is raised only when the longest exposure is still too dark
 
@@ -68,9 +71,27 @@ def average(n):
     return total / n, md
 
 
-def red_peak(raw):
-    # 99.99th percentile, not max: a few hot pixels must not set the exposure
-    return float(np.percentile(raw[RED[0]::2, RED[1]::2], 99.99))
+CELLS = {c + ("1" if c == "G" and BAYER.index("G") == i else "2" if c == "G" else ""): (i // 2, i % 2)
+         for i, c in enumerate(BAYER)}                # e.g. GBRG -> G1 (0,0), B (0,1), R (1,0), G2 (1,1)
+
+
+def channels(raw, black=0.0):
+    """Half-size R, G (mean of both greens) and B images with the black level removed."""
+    c = {k: raw[a::2, b::2] - black for k, (a, b) in CELLS.items()}
+    return {"R": c["R"], "G": (c["G1"] + c["G2"]) / 2, "B": c["B"]}
+
+
+def lit_median(img):
+    """Median of the pixels that carry light (above 20 % of the 99.5th percentile)."""
+    lit = img[img > 0.2 * np.percentile(img, 99.5)]
+    return float(np.median(lit)) if lit.size else 0.0
+
+
+def clipped(raw, ch):
+    """Share of all pixels, and of channel ch's pixels, at full scale."""
+    keys = ["G1", "G2"] if ch == "G" else [ch]
+    return float((raw >= WHITE - 1).mean()), float(np.mean([(raw[a::2, b::2] >= WHITE - 1).mean()
+                                                            for a, b in (CELLS[k] for k in keys)]))
 
 
 def measure_black():
@@ -87,62 +108,68 @@ BLACK = measure_black()
 LAST = [START_US, 1.0]      # the next search starts from the last exposure found
 
 
-def find_exposure():
+def find_exposure(use_led=True):
+    """Bring the lit-area median of the strongest channel to TARGET. Returns us, gain, channel, level."""
     us, gain = LAST
-    light(True)
-    for _ in range(10):
+    light(use_led)
+    for _ in range(12):
         settle(us, gain)
-        raw, md = frame()
-        peak = (red_peak(raw) - BLACK) / (WHITE - BLACK)
-        print(f"  exposure {int(us)} us, gain {gain:g}: peak {peak:.0%}")
-        if peak >= 0.98:
-            us = max(us / 4, EXP_MIN)
-        elif 0.55 <= peak <= 0.85:
+        med = {k: lit_median(v) for k, v in channels(frame()[0], BLACK).items()}
+        best = max(med, key=med.get)
+        level = med[best] / (WHITE - BLACK)
+        print(f"  exposure {int(us)} us, gain {gain:.2f}: lit median R {med['R']:.0f} G {med['G']:.0f} "
+              f"B {med['B']:.0f} -> {best} at {level:.0%} of full")
+        if 0.8 * TARGET <= level <= 1.25 * TARGET:
             break
+        factor = min(max(TARGET / max(level, 1e-4), 1 / 8), 8)
+        if factor > 1 and us >= EXP_MAX:
+            if gain >= MAX_GAIN:
+                print("  still too dark at the longest exposure and highest gain")
+                break
+            gain = min(gain * factor, MAX_GAIN)
+        elif factor < 1 and gain > 1:
+            gain = max(gain * factor, 1.0)
         else:
-            factor = min(TARGET / max(peak, 1e-3), 8)
-            if us >= EXP_MAX and factor > 1:
-                if gain >= MAX_GAIN:
-                    print("  still too dark at the longest exposure and highest gain")
-                    break
-                gain = min(gain * factor, MAX_GAIN)
             us = min(max(us * factor, EXP_MIN), EXP_MAX)
     LAST[:] = [us, gain]
-    return us, gain
+    return us, gain, best, level
 
 
-def snap(name, us=None):
-    gain = 1.0
+def snap(name, us=None, gain=1.0):
+    frames = FRAMES
     if us is None:
-        us, gain = find_exposure()
+        us, gain, ch, level = find_exposure()
+        if level < 0.5 * TARGET:
+            frames = DIM_FRAMES
+            print(f"  too dim for the target: averaging {frames} frames")
     md = settle(us, gain)
     light(True)
-    lit, md = average(FRAMES)
+    lit, md = average(frames)
     light(False)
-    dark, _ = average(FRAMES)
-    meta = {"name": name, "bayer": BAYER, "format": FMT, "white": WHITE, "frames": FRAMES,
-            "exposure_us": md["ExposureTime"], "gain": md["AnalogueGain"],
-            "black": BLACK, "time": time.strftime("%Y-%m-%d %H:%M:%S")}
+    dark, _ = average(frames)
+    sig = {k: v.mean() for k, v in channels(lit - dark).items()}
+    ch = max(sig, key=sig.get)
+    clip_all, clip_ch = clipped(lit, ch)
+    meta = {"name": name, "bayer": BAYER, "format": FMT, "white": WHITE, "frames": frames,
+            "exposure_us": md["ExposureTime"], "gain": md["AnalogueGain"], "black": BLACK,
+            "channel": ch, "clipped_all": clip_all, "clipped_channel": clip_ch,
+            "time": time.strftime("%Y-%m-%d %H:%M:%S")}
     np.savez(name + ".npz", light=lit.astype(np.float16), dark=dark.astype(np.float16), meta=json.dumps(meta))
-    report(name, lit, dark, BLACK)
-    print(f"  saved {name}.npz  ({md['ExposureTime']} us, gain {md['AnalogueGain']:.2f})")
+    report(name, lit, dark, ch, clip_all, clip_ch)
+    print(f"  saved {name}.npz  ({md['ExposureTime']} us, gain {md['AnalogueGain']:.2f}, {frames} frames)")
 
 
-def report(name, lit, dark, black=0.0):
-    r = np.clip(lit[RED[0]::2, RED[1]::2] - dark[RED[0]::2, RED[1]::2], 0, None)
-    raw_r = lit[RED[0]::2, RED[1]::2]
-    sat = float((raw_r >= WHITE - 1).mean())
-    leak = (dark[RED[0]::2, RED[1]::2].mean() - black) / max(raw_r.mean() - black, 1e-6)
-    print(f"  room light {leak:.0%} of the total " +
-          ("(fine)" if leak < 0.05 else "(light is leaking in: check ports, slots, lid, LED glow)"))
-    rim = np.concatenate([r[:8].ravel(), r[-8:].ravel(), r[:, :8].ravel(), r[:, -8:].ravel()])
-    edge = rim.mean() / max(r.mean(), 1e-6)
-    print(f"  signal peak {r.max():.0f}, saturated pixels {sat:.3%}")
-    print(f"  edge brightness / average {edge:.2f} " +
-          ("(rough sign: pattern runs off the sensor)" if edge > 0.5 else "(rough sign: pattern fits)"))
+def report(name, lit, dark, ch, clip_all, clip_ch):
+    a, b = channels(lit, BLACK)[ch], channels(dark, BLACK)[ch]
+    s = np.clip(a - b, 0, None)
+    leak = b.mean() / max(a.mean(), 1e-6)
+    print(f"  channel {ch}: signal mean {s.mean():.1f}, lit-area median {lit_median(s):.0f}")
+    print(f"  room light {leak:.1%} of the total " +
+          ("(fine)" if leak < 0.02 else "(light is leaking in: check ports, slots, lid, cloth)"))
+    print(f"  clipped: {clip_all:.3%} of all pixels, {clip_ch:.3%} of {ch}")
     try:
         from PIL import Image
-        v = np.sqrt(r / max(r.max(), 1)) * 255
+        v = np.sqrt(s / max(np.percentile(s, 99.9), 1)).clip(0, 1) * 255
         Image.fromarray(v.astype(np.uint8)).save(name + ".png")
     except ImportError:
         pass
@@ -165,8 +192,8 @@ if __name__ == "__main__":
         elif a[:1] == ["shoot"] and len(a) == 3:
             print(f"Slide at level {a[2]}, LED in port {a[2]}, other ports plugged, rod pin at P.")
             snap(f"{a[1]}_{a[2]}")
-        elif a[:1] == ["snap"] and len(a) in (2, 3):
-            snap(a[1], int(a[2]) if len(a) == 3 else None)
+        elif a[:1] == ["snap"] and len(a) in (2, 3, 4):
+            snap(a[1], int(a[2]) if len(a) >= 3 else None, float(a[3]) if len(a) == 4 else 1.0)
         else:
             print(__doc__)
     finally:
