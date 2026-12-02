@@ -69,7 +69,19 @@ def average(n):
 
 
 def red_peak(raw):
-    return float(raw[RED[0]::2, RED[1]::2].max())
+    # 99.99th percentile, not max: a few hot pixels must not set the exposure
+    return float(np.percentile(raw[RED[0]::2, RED[1]::2], 99.99))
+
+
+def measure_black():
+    # The camera reports 64 (10-bit) but this OV5647 really sits at about 16, so measure it:
+    # shortest exposure, LED off, median pixel.
+    led.off()
+    settle(200, 1.0)
+    return float(np.median(frame()[0]))
+
+
+BLACK = measure_black()
 
 
 LAST = [START_US, 1.0]      # the next search starts from the last exposure found
@@ -81,8 +93,7 @@ def find_exposure():
     for _ in range(10):
         settle(us, gain)
         raw, md = frame()
-        black = float(md.get("SensorBlackLevels", [0])[0]) / 2 ** (16 - mode["bit_depth"])
-        peak = (red_peak(raw) - black) / (WHITE - black)
+        peak = (red_peak(raw) - BLACK) / (WHITE - BLACK)
         print(f"  exposure {int(us)} us, gain {gain:g}: peak {peak:.0%}")
         if peak >= 0.98:
             us = max(us / 4, EXP_MIN)
@@ -111,10 +122,9 @@ def snap(name, us=None):
     dark, _ = average(FRAMES)
     meta = {"name": name, "bayer": BAYER, "format": FMT, "white": WHITE, "frames": FRAMES,
             "exposure_us": md["ExposureTime"], "gain": md["AnalogueGain"],
-            "black_levels": md.get("SensorBlackLevels"), "time": time.strftime("%Y-%m-%d %H:%M:%S")}
+            "black": BLACK, "time": time.strftime("%Y-%m-%d %H:%M:%S")}
     np.savez(name + ".npz", light=lit.astype(np.float16), dark=dark.astype(np.float16), meta=json.dumps(meta))
-    black = float((md.get("SensorBlackLevels") or [0])[0]) / 2 ** (16 - mode["bit_depth"])
-    report(name, lit, dark, black)
+    report(name, lit, dark, BLACK)
     print(f"  saved {name}.npz  ({md['ExposureTime']} us, gain {md['AnalogueGain']:.2f})")
 
 
